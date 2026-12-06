@@ -116,6 +116,7 @@ class MainViewModel(
     private var latencyScreenActive = false
     private var runningSession = ""
     private var lastConnectionResult: ConnectionTestResult? = null
+    private var sessionEndpoint: ConnectionTestResult? = null
     private var runningUiGuid: String? = null
     private var sessionCompletedAt: Long? = null
     private var latencyTimeoutJob: Job? = null
@@ -147,6 +148,14 @@ class MainViewModel(
 
     private fun handleServiceEvent(event: MainServiceEvent) {
         when (event) {
+            is MainServiceEvent.EndpointInfo -> {
+                if (!uiState.value.isRunning || event.result.sessionId != runningSession.substringBefore(':')) return
+                sessionEndpoint = event.result
+                val current = lastConnectionResult ?: return
+                val updated = current.copy(country = event.result.country, ipAddress = event.result.ipAddress)
+                lastConnectionResult = updated
+                if (latencyScreenActive) _uiState.update { it.copy(status = MainStatus.ConnectionTest(updated)) }
+            }
             is MainServiceEvent.StateRunning -> {
                 acceptRunningSession(event.session)
                 updateRunningState(true, clearTestingText = false)
@@ -176,13 +185,16 @@ class MainViewModel(
                 if (!uiState.value.isRunning || event.result.sessionId != runningSession.substringBefore(':') ||
                     !testRequests.completeCurrent(event.requestId)) return
                 sessionCompletedAt = android.os.SystemClock.elapsedRealtime()
-                lastConnectionResult = event.result
+                val measured = event.result.copy(
+                    country = event.result.country ?: sessionEndpoint?.country,
+                    ipAddress = event.result.ipAddress ?: sessionEndpoint?.ipAddress)
+                lastConnectionResult = measured
                 val guid = currentLatencyGuid
                 latencyTimeoutJob?.cancel()
                 currentLatencyGuid = null
                 automaticLatencyId = null
                 if (!latencyScreenActive) return
-                _uiState.update { it.copy(isTesting = testRequests.isTesting, status = MainStatus.ConnectionTest(event.result)) }
+                _uiState.update { it.copy(isTesting = testRequests.isTesting, status = MainStatus.ConnectionTest(measured)) }
                 guid?.let { guid ->
                     _uiState.update { it.copy(pendingLatencyGuids = it.pendingLatencyGuids - guid) }
                     latencyCompletedAt[guid] = android.os.SystemClock.elapsedRealtime()
@@ -1168,6 +1180,7 @@ class MainViewModel(
         if (session == runningSession) return
         runningSession = session
         lastConnectionResult = null
+        sessionEndpoint = null
         runningUiGuid = session.substringAfter(':', "").takeIf { it.isNotBlank() }
         sessionCompletedAt = null
         updateRunningState(false)

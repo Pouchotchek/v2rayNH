@@ -51,7 +51,9 @@ object CoreServiceManager {
     private var currentConfig: ProfileItem? = null
     private var runningProfileGuid: String? = null
     private var runningSessionId: String = ""
-    private var cachedEndpoint: SpeedtestManager.RemoteEndpointInfo? = null
+    @Volatile private var cachedEndpoint: SpeedtestManager.RemoteEndpointInfo? = null
+    private val endpointScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var endpointJob: kotlinx.coroutines.Job? = null
     private var processFinder: XrayProcessFinder? = null
     private var browserDialer: IDialerService? = null
     private var networkMonitor: NetworkMonitor? = null
@@ -143,6 +145,7 @@ object CoreServiceManager {
         currentConfig = config
         runningProfileGuid = guid
         runningSessionId = java.util.UUID.randomUUID().toString()
+        endpointScope.coroutineContext.cancelChildren()
         cachedEndpoint = null
         var tunFd = vpnInterface?.fd ?: 0
         val dialerMode = BrowserDialerMode.from(config.browserDialerMode)
@@ -184,6 +187,7 @@ object CoreServiceManager {
         }
 
         MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_START_SUCCESS, "$runningSessionId:$runningProfileGuid")
+        fetchEndpointInfo(runningSessionId, runningProfileGuid)
         NotificationManager.startSpeedNotification()
         LogUtil.i(AppConfig.TAG, "StartCore-Manager: Core started successfully")
     }
@@ -194,6 +198,7 @@ object CoreServiceManager {
      * @return True if the core was stopped successfully, false otherwise.
      */
     fun stopCoreLoop(): Boolean {
+        endpointScope.coroutineContext.cancelChildren()
         connectionTestScope.coroutineContext.cancelChildren()
         val service = getService() ?: return false
 
@@ -330,6 +335,7 @@ object CoreServiceManager {
         val profileGuid = runningProfileGuid
         val sessionId = runningSessionId
         connectionTestScope.coroutineContext.cancelChildren()
+        if (cachedEndpoint == null) fetchEndpointInfo(runningSessionId, profileGuid)
         connectionTestScope.launch {
             var time = -1L
             var errorStr = ""
@@ -351,18 +357,7 @@ object CoreServiceManager {
             }
 
             ensureActive()
-            val endpoint = cachedEndpoint ?: if (time >= 0) {
-                try {
-                    SpeedtestManager.getRemoteIPInfo()?.takeIf { !it.ipAddress.isNullOrBlank() }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    LogUtil.e(AppConfig.TAG, "Failed to fetch endpoint information for session", error)
-                    null
-                }
-            } else null
-            ensureActive()
-            if (sessionId == runningSessionId && endpoint != null) cachedEndpoint = endpoint
+            val endpoint = cachedEndpoint
             val result = ConnectionTestResult(
                 delayMillis = time,
                 errorMessage = errorStr,
@@ -389,6 +384,30 @@ object CoreServiceManager {
      * Gets the current service instance.
      * @return The current service instance, or null if not available.
      */
+    private fun fetchEndpointInfo(sessionId: String, profileGuid: String?) {
+        if (endpointJob?.isActive == true || sessionId != runningSessionId) return
+        endpointJob = endpointScope.launch {
+            try {
+                val endpoint = SpeedtestManager.getRemoteIPInfo()
+                    ?.takeIf { !it.ipAddress.isNullOrBlank() } ?: return@launch
+                ensureActive()
+                withContext(Dispatchers.Main.immediate) {
+                    if (sessionId != runningSessionId || !isRunning()) return@withContext
+                    cachedEndpoint = endpoint
+                    getService()?.let { service ->
+                        MessageHelper.sendMsg2UI(service, AppConfig.MSG_ENDPOINT_INFO_RESULT,
+                            ConnectionTestResult(0L, country = endpoint.country,
+                                ipAddress = endpoint.ipAddress, profileGuid = profileGuid, sessionId = sessionId))
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                LogUtil.e(AppConfig.TAG, "Failed to fetch connection endpoint information", error)
+            }
+        }
+    }
+
     private fun getService(): Service? {
         return serviceControl?.get()?.getService()
     }

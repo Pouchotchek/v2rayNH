@@ -4,6 +4,7 @@ import com.v2ray.ang.dto.ConnectionTestResult
 import com.v2ray.ang.dto.RealPingResult
 
 sealed class MainServiceEvent {
+    data class EndpointInfo(val result: ConnectionTestResult) : MainServiceEvent()
     data class StateRunning(val session: String) : MainServiceEvent()
     data object StateNotRunning : MainServiceEvent()
     data class StateStartSuccess(val session: String) : MainServiceEvent()

@@ -58,6 +58,8 @@ class MainRepository(
                 )
 
                 AppConfig.MSG_STATE_STOP_SUCCESS -> MainServiceEvent.StateStopSuccess
+                AppConfig.MSG_ENDPOINT_INFO_RESULT -> safeIntent
+                    .serializable<ConnectionTestResult>("content")?.let { MainServiceEvent.EndpointInfo(it) }
                 AppConfig.MSG_MEASURE_DELAY_RESULT -> safeIntent
                     .serializable<ConnectionTestResult>("content")
                     ?.let { MainServiceEvent.MeasureDelayResult(it, requestId) }
