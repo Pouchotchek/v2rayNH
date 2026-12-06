@@ -1,6 +1,8 @@
 package com.v2ray.ang.service
 
 import android.content.Context
+import com.v2ray.ang.AppConfig
+import com.v2ray.ang.util.LogUtil
 import com.v2ray.ang.core.CoreConfigManager
 import com.v2ray.ang.core.CoreNativeManager
 import com.v2ray.ang.dto.RealPingEvent
@@ -90,8 +92,11 @@ class RealPingWorkerService(
             if (scope.isActive) {
                 onEvent(RealPingEvent.Result(guid, result))
             }
-        } catch (_: Throwable) {
-            // ignore
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            LogUtil.e(AppConfig.TAG, "Failed to measure profile delay for $guid", error)
+            if (scope.isActive) onEvent(RealPingEvent.Result(guid, -1L))
         } finally {
             val count = totalCount.decrementAndGet()
             val left = runningCount.decrementAndGet()

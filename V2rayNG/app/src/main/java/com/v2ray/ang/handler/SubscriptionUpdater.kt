@@ -164,6 +164,12 @@ object SubscriptionUpdater {
         CoroutineWorker(context, params) {
 
         override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+            val activityManager = applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+            val uiVisible = activityManager.runningAppProcesses?.any {
+                it.processName == applicationContext.packageName &&
+                    it.importance == android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+            } == true
+            if (uiVisible) return@withContext Result.retry()
             val subId = inputData.getString(KEY_SUB_ID)?.takeIf { it.isNotBlank() }
                 ?: return@withContext Result.failure()
             val subscription = MmkvManager.decodeSubscription(subId) ?: return@withContext Result.success()

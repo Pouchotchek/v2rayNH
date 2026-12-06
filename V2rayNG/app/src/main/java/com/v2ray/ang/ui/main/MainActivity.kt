@@ -112,8 +112,9 @@ class MainActivity : HelperBaseComponentActivity() {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 try {
                     while (true) {
-                        mainViewModel.onAction(MainAction.RefreshActiveLatency)
-                        delay(15_000)
+                        if (hasWindowFocus()) mainViewModel.onAction(MainAction.RefreshActiveLatency)
+                        else mainViewModel.onAction(MainAction.StopActiveLatencyRefresh)
+                        delay(250)
                     }
                 } finally {
                     mainViewModel.onAction(MainAction.StopActiveLatencyRefresh)
@@ -303,10 +304,17 @@ class MainActivity : HelperBaseComponentActivity() {
     }
 
     private fun setSelectServer(guid: String) {
-        val selected = mainViewModel.uiState.value.selectedGuid
-        if (guid != selected) {
-            mainViewModel.updateSelectedGuid(guid)
-            LauncherManager.restartService(this)
+        lifecycleScope.launch {
+            val exists = withContext(Dispatchers.IO) { MmkvManager.decodeServerConfig(guid) != null }
+            if (!exists) {
+                mainViewModel.onAction(MainAction.RefreshGroups)
+                return@launch
+            }
+            val selected = mainViewModel.uiState.value.selectedGuid
+            if (guid != selected) {
+                mainViewModel.updateSelectedGuid(guid)
+                if (mainViewModel.uiState.value.isRunning) LauncherManager.restartService(this@MainActivity)
+            }
         }
     }
 

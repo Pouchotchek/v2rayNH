@@ -76,8 +76,11 @@ fun MainBottomBar(
             ) {
                 Text(
                     text = displayText,
+                    minLines = 2,
+                    maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.semantics {
+                    modifier = Modifier.weight(1f).semantics {
                         contentDescription = displayText
                     }
                 )

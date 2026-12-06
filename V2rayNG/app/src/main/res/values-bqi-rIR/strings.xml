@@ -409,7 +409,7 @@
     <string name="connection_test_error">منپیز و اینترنتن نجوست: %s</string>
     <string name="connection_test_fail">اینترنت من دسرس نؽ</string>
     <string name="connection_test_error_status_code">کود ختا: #%d</string>
-    <string name="connection_connected">منپیز هڌ. سی واجۊری کیلیک کوݩ.</string>
+    <string name="connection_connected">اتصال برقرار شد</string>
     <string name="connection_not_connected">منپیز نؽڌ</string>
     <string name="connection_running_task_left">آزمایشا هونی ٱنجوم ابۊن: %s</string>
 

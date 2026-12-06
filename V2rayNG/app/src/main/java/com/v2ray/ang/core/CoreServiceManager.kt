@@ -50,6 +50,8 @@ object CoreServiceManager {
     private val mMsgReceive = ReceiveMessageHandler()
     private var currentConfig: ProfileItem? = null
     private var runningProfileGuid: String? = null
+    private var runningSessionId: String = ""
+    private var cachedEndpoint: SpeedtestManager.RemoteEndpointInfo? = null
     private var processFinder: XrayProcessFinder? = null
     private var browserDialer: IDialerService? = null
     private var networkMonitor: NetworkMonitor? = null
@@ -140,6 +142,8 @@ object CoreServiceManager {
 
         currentConfig = config
         runningProfileGuid = guid
+        runningSessionId = java.util.UUID.randomUUID().toString()
+        cachedEndpoint = null
         var tunFd = vpnInterface?.fd ?: 0
         val dialerMode = BrowserDialerMode.from(config.browserDialerMode)
         val dialerAddr = if (dialerMode != null) {
@@ -179,9 +183,7 @@ object CoreServiceManager {
             else -> {}
         }
 
-        if (!isReload) {
-            MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_START_SUCCESS, "")
-        }
+        MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_START_SUCCESS, "$runningSessionId:$runningProfileGuid")
         NotificationManager.startSpeedNotification()
         LogUtil.i(AppConfig.TAG, "StartCore-Manager: Core started successfully")
     }
@@ -326,6 +328,7 @@ object CoreServiceManager {
         }
 
         val profileGuid = runningProfileGuid
+        val sessionId = runningSessionId
         connectionTestScope.coroutineContext.cancelChildren()
         connectionTestScope.launch {
             var time = -1L
@@ -348,14 +351,25 @@ object CoreServiceManager {
             }
 
             ensureActive()
-            val includeEndpoint = !requestId.startsWith(AppConfig.AUTO_LATENCY_REQUEST_PREFIX)
-            val endpoint = if (time >= 0 && includeEndpoint) SpeedtestManager.getRemoteIPInfo() else null
+            val endpoint = cachedEndpoint ?: if (time >= 0) {
+                try {
+                    SpeedtestManager.getRemoteIPInfo()?.takeIf { !it.ipAddress.isNullOrBlank() }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    LogUtil.e(AppConfig.TAG, "Failed to fetch endpoint information for session", error)
+                    null
+                }
+            } else null
+            ensureActive()
+            if (sessionId == runningSessionId && endpoint != null) cachedEndpoint = endpoint
             val result = ConnectionTestResult(
                 delayMillis = time,
                 errorMessage = errorStr,
                 country = endpoint?.country,
                 ipAddress = endpoint?.ipAddress,
                 profileGuid = profileGuid,
+                sessionId = sessionId,
             )
             withContext(Dispatchers.Main.immediate) {
                 if (isRunning()) {
@@ -467,7 +481,8 @@ object CoreServiceManager {
             when (intent?.getIntExtra("key", 0)) {
                 AppConfig.MSG_REGISTER_CLIENT -> {
                     if (isRunning()) {
-                        MessageHelper.sendMsg2UI(serviceControl.getService(), AppConfig.MSG_STATE_RUNNING, "")
+                        if (isOrderedBroadcast) resultCode = Activity.RESULT_OK
+                        MessageHelper.sendMsg2UI(serviceControl.getService(), AppConfig.MSG_STATE_RUNNING, "$runningSessionId:$runningProfileGuid")
                     } else {
                         MessageHelper.sendMsg2UI(serviceControl.getService(), AppConfig.MSG_STATE_NOT_RUNNING, "")
                     }
@@ -484,6 +499,7 @@ object CoreServiceManager {
                 AppConfig.MSG_STATE_STOP -> {
                     LogUtil.i(AppConfig.TAG, "StartCore-Manager: Stop service")
                     serviceControl.stopService()
+                    if (isOrderedBroadcast) resultCode = Activity.RESULT_OK
                 }
 
                 AppConfig.MSG_STATE_RESTART -> {

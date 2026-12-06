@@ -112,6 +112,14 @@ class MainViewModel(
 
     private val testRequests = MainTestRequests()
     private var automaticLatencyId: String? = null
+    private var currentLatencyGuid: String? = null
+    private var latencyScreenActive = false
+    private var runningSession = ""
+    private var lastConnectionResult: ConnectionTestResult? = null
+    private var runningUiGuid: String? = null
+    private var sessionCompletedAt: Long? = null
+    private var latencyTimeoutJob: Job? = null
+    private val latencyCompletedAt = mutableMapOf<String, Long>()
     private val queuedProfileTests = linkedMapOf<String, String>()
     private data class ProfileTestBatch(
         val remaining: MutableMap<String, String>,
@@ -139,11 +147,16 @@ class MainViewModel(
 
     private fun handleServiceEvent(event: MainServiceEvent) {
         when (event) {
-            MainServiceEvent.StateRunning -> updateRunningState(true, clearTestingText = false)
+            is MainServiceEvent.StateRunning -> {
+                acceptRunningSession(event.session)
+                updateRunningState(true, clearTestingText = false)
+            }
             MainServiceEvent.StateNotRunning -> updateRunningState(false, clearTestingText = false)
-            MainServiceEvent.StateStartSuccess -> {
+            is MainServiceEvent.StateStartSuccess -> {
+                acceptRunningSession(event.session)
                 toastSuccess(R.string.toast_services_success)
                 updateRunningState(true)
+                testCurrentServerRealPing(automatic = true)
             }
 
             is MainServiceEvent.StateStartFailure -> {
@@ -155,18 +168,32 @@ class MainViewModel(
                 updateRunningState(false)
             }
 
-            MainServiceEvent.StateStopSuccess -> updateRunningState(false)
+            MainServiceEvent.StateStopSuccess -> {
+                updateRunningState(false)
+                if (latencyScreenActive) refreshDueSubscriptions()
+            }
             is MainServiceEvent.MeasureDelayResult -> {
-                if (!uiState.value.isRunning || !testRequests.completeCurrent(event.requestId)) return
-                val automatic = automaticLatencyId == event.requestId
+                if (!uiState.value.isRunning || event.result.sessionId != runningSession.substringBefore(':') ||
+                    !testRequests.completeCurrent(event.requestId)) return
+                sessionCompletedAt = android.os.SystemClock.elapsedRealtime()
+                lastConnectionResult = event.result
+                val guid = currentLatencyGuid
+                latencyTimeoutJob?.cancel()
+                currentLatencyGuid = null
                 automaticLatencyId = null
+                if (!latencyScreenActive) return
                 _uiState.update { it.copy(isTesting = testRequests.isTesting, status = MainStatus.ConnectionTest(event.result)) }
-                if (automatic) event.result.profileGuid?.let { guid ->
+                guid?.let { guid ->
+                    _uiState.update { it.copy(pendingLatencyGuids = it.pendingLatencyGuids - guid) }
+                    latencyCompletedAt[guid] = android.os.SystemClock.elapsedRealtime()
                     updateActiveProfileDelay(guid, event.result.delayMillis)
                 }
             }
 
             is MainServiceEvent.MeasureConfigSuccess -> {
+                if (profileTestBatches[event.requestId]?.remaining?.containsKey(event.result.guid) != true &&
+                    testRequests.bulk?.id != event.requestId) return
+                latencyCompletedAt[event.result.guid] = android.os.SystemClock.elapsedRealtime()
                 val groupId = profileTestBatches[event.requestId]?.remaining?.remove(event.result.guid)
                 if (groupId != null) {
                     val updates = mapOf(event.result.guid to event.result.delayMillis)
@@ -190,7 +217,7 @@ class MainViewModel(
 
             is MainServiceEvent.MeasureConfigNotify -> {
                 if (event.requestId == testRequests.bulk?.id) {
-                    _uiState.update { it.copy(status = MainStatus.TestProgress(event.progress)) }
+                    if (!uiState.value.isRunning) _uiState.update { it.copy(status = MainStatus.TestProgress(event.progress)) }
                 }
             }
 
@@ -207,9 +234,17 @@ class MainViewModel(
             }
 
             is MainServiceEvent.MeasureDelayCancelled -> {
+                if (!testRequests.completeCurrent(event.requestId)) return
+                latencyTimeoutJob?.cancel()
+                sessionCompletedAt = android.os.SystemClock.elapsedRealtime()
+                currentLatencyGuid?.let { guid ->
+                    latencyCompletedAt[guid] = sessionCompletedAt!!
+                    _uiState.update { it.copy(pendingLatencyGuids = it.pendingLatencyGuids - guid) }
+                }
+                currentLatencyGuid = null
                 val automatic = automaticLatencyId == event.requestId
                 if (automatic) automaticLatencyId = null
-                if (testRequests.completeCurrent(event.requestId) && !automatic) resetTestStatus()
+                if (!automatic) resetTestStatus()
             }
 
             is MainServiceEvent.MeasureConfigCancelled -> {
@@ -280,8 +315,11 @@ class MainViewModel(
 
     internal fun formatStatus(status: MainStatus): String = when (status) {
         MainStatus.Disconnected -> dataSource.getString(R.string.connection_not_connected)
-        MainStatus.Connected -> dataSource.getString(R.string.connection_connected)
-        MainStatus.Testing -> dataSource.getString(R.string.connection_test_testing)
+        MainStatus.Connected -> dataSource.getString(R.string.connection_test_available, "...")
+        MainStatus.Testing -> if (uiState.value.isRunning)
+            lastConnectionResult?.let(::formatConnectionTestResult)
+                ?: dataSource.getString(R.string.connection_test_available, "...")
+            else dataSource.getString(R.string.connection_test_testing)
         is MainStatus.TestProgress -> dataSource.getString(
             R.string.connection_running_task_left,
             status.progress
@@ -298,7 +336,8 @@ class MainViewModel(
             val detail = result.errorMessage.ifBlank {
                 dataSource.getString(R.string.connection_test_empty_message)
             }
-            dataSource.getString(R.string.connection_test_error, detail)
+            dataSource.getString(R.string.connection_connected) + "\n" +
+                dataSource.getString(R.string.connection_test_error, detail)
         }
 
         if (result.delayMillis < 0 || (result.country == null && result.ipAddress == null)) {
@@ -339,14 +378,18 @@ class MainViewModel(
             MainAction.RefreshGroups -> setupGroupTab(forceRefresh = true)
             MainAction.TestAllServers -> testAllRealPing(true)
             MainAction.RefreshActiveLatency -> {
-                if (!testRequests.isTesting) testCurrentServerRealPing(automatic = true)
+                latencyScreenActive = true
+                val last = sessionCompletedAt ?: -15_000L
+                if (android.os.SystemClock.elapsedRealtime() - last >= 15_000) testCurrentServerRealPing(automatic = true)
             }
             MainAction.StopActiveLatencyRefresh -> {
-                automaticLatencyId?.let { requestId ->
-                    if (testRequests.completeCurrent(requestId)) {
-                        _uiState.update { it.copy(isTesting = testRequests.isTesting) }
-                    }
+                latencyScreenActive = false
+                currentLatencyGuid?.let { guid ->
+                    _uiState.update { it.copy(pendingLatencyGuids = it.pendingLatencyGuids - guid, isTesting = false) }
                 }
+                testRequests.invalidateCurrent()
+                latencyTimeoutJob?.cancel()
+                currentLatencyGuid = null
                 automaticLatencyId = null
             }
             is MainAction.TestProfileLatency -> queueProfileLatency(action.groupId, action.guid)
@@ -424,7 +467,10 @@ class MainViewModel(
         dueSubscriptionUpdateJob = viewModelScope.launch(ioDispatcher) {
             try {
                 initialPageReady.await()
-                if (dataSource.updateDueSubscriptions()) setupGroupTab(forceRefresh = true)
+                // A background worker may already have replaced profile GUIDs.
+                // Refresh storage before networking, then refresh again if this call changes it.
+                setupGroupTab(forceRefresh = true).join()
+                if (dataSource.updateDueSubscriptions()) setupGroupTab(forceRefresh = true).join()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -587,7 +633,15 @@ class MainViewModel(
                     return@launch
                 }
 
+                val oldRunningProfile = groupUiFlows.values.asSequence()
+                    .flatMap { it.value.servers.asSequence() }
+                    .firstOrNull { it.guid == runningUiGuid }?.profile
                 val selectedServers = loadGroup(selectedGroup, forceRefresh)
+                if (oldRunningProfile != null) {
+                    selectedServers.firstOrNull {
+                        it.profile.duplicateIdentity() == oldRunningProfile.duplicateIdentity()
+                    }?.let { runningUiGuid = it.guid }
+                }
                 updateGroupUi(selectedGroup, selectedServers)
 
                 if (!initialPageReady.isCompleted) {
@@ -921,6 +975,10 @@ class MainViewModel(
 
     // ---------- Testing ----------
     private fun queueProfileLatency(groupId: String, guid: String) {
+        if (uiState.value.isRunning && guid == runningUiGuid) {
+            testCurrentServerRealPing()
+            return
+        }
         if (guid in uiState.value.pendingLatencyGuids) return
         if (mutableServerGroupState(groupId).value.servers.none { it.guid == guid }) return
         queuedProfileTests[guid] = groupId
@@ -956,6 +1014,8 @@ class MainViewModel(
     }
 
     fun cancelAllPing() {
+        latencyTimeoutJob?.cancel()
+        currentLatencyGuid = null
         automaticLatencyId = null
         profileTestDispatch?.cancel()
         queuedProfileTests.clear()
@@ -975,7 +1035,7 @@ class MainViewModel(
             it.copy(
                 isTesting = testRequests.isTesting,
                 status = if (testRequests.isTesting) MainStatus.Testing
-                else if (it.isRunning) MainStatus.Connected else MainStatus.Disconnected
+                else if (it.isRunning) lastConnectionResult?.let { result -> MainStatus.ConnectionTest(result) } ?: MainStatus.Connected else MainStatus.Disconnected
             )
         }
     }
@@ -987,7 +1047,8 @@ class MainViewModel(
         if (servers.isEmpty()) {
             return
         }
-        val serverGuids = prioritizeLatencyChecks(servers.map { it.guid }, visibleGuids.orEmpty())
+        val activeGuid = runningUiGuid.takeIf { uiState.value.isRunning && !onlyTcp }
+        val serverGuids = prioritizeLatencyChecks(servers.map { it.guid }, visibleGuids.orEmpty()).filterNot { it == activeGuid }
         mutableServerGroupState(groupId).update { current ->
             current.copy(
                 servers = current.servers.map { server ->
@@ -1004,14 +1065,14 @@ class MainViewModel(
         val message = TestServiceMessage(
             key = AppConfig.MSG_MEASURE_CONFIG_START,
             subscriptionId = groupId,
-            serverGuids = if (visibleGuids != null || keywordFilter.isNotEmpty()) serverGuids else emptyList(),
+            serverGuids = serverGuids,
             onlyTcp = onlyTcp
         )
         _uiState.update {
             it.copy(
                 isTesting = true,
                 pendingLatencyGuids = serverGuids.toSet(),
-                status = MainStatus.Testing
+                status = if (it.isRunning) it.status else MainStatus.Testing
             )
         }
         bulkTestJob = viewModelScope.launch {
@@ -1027,7 +1088,9 @@ class MainViewModel(
                     }
                 }
             }
-            dataSource.sendMsg2TestService(message, request.id)
+            if (activeGuid != null && servers.any { it.guid == activeGuid }) testCurrentServerRealPing()
+            if (serverGuids.isEmpty()) onTestsFinished(request.id)
+            else dataSource.sendMsg2TestService(message, request.id)
         }
     }
 
@@ -1038,10 +1101,29 @@ class MainViewModel(
     }
 
     fun testCurrentServerRealPing(automatic: Boolean = false) {
-        if (!uiState.value.isRunning) return
+        if (!latencyScreenActive || runningSession.isEmpty() || !uiState.value.isRunning || currentLatencyGuid != null) return
+        val guid = runningUiGuid ?: return
+        currentLatencyGuid = guid
+        _uiState.update { it.copy(pendingLatencyGuids = it.pendingLatencyGuids + guid) }
         val requestId = testRequests.beginCurrent(if (automatic) AppConfig.AUTO_LATENCY_REQUEST_PREFIX else "")
         automaticLatencyId = requestId.takeIf { automatic }
-        if (!automatic) _uiState.update { it.copy(isTesting = true, status = MainStatus.Testing) }
+        _uiState.update { it.copy(isTesting = true) }
+        latencyTimeoutJob?.cancel()
+        latencyTimeoutJob = viewModelScope.launch {
+            delay(20_000)
+            if (testRequests.completeCurrent(requestId)) {
+                currentLatencyGuid = null
+                automaticLatencyId = null
+                sessionCompletedAt = android.os.SystemClock.elapsedRealtime()
+                latencyCompletedAt[guid] = sessionCompletedAt!!
+                val result = ConnectionTestResult(-1L, profileGuid = guid)
+                lastConnectionResult = result
+                _uiState.update { it.copy(isTesting = testRequests.isTesting,
+                    pendingLatencyGuids = it.pendingLatencyGuids - guid,
+                    status = MainStatus.ConnectionTest(result)) }
+                updateActiveProfileDelay(guid, -1L)
+            }
+        }
         dataSource.testCurrentServerRealPing(requestId)
     }
 
@@ -1082,9 +1164,23 @@ class MainViewModel(
     }
 
     // ---------- Running state ----------
+    private fun acceptRunningSession(session: String) {
+        if (session == runningSession) return
+        runningSession = session
+        lastConnectionResult = null
+        runningUiGuid = session.substringAfter(':', "").takeIf { it.isNotBlank() }
+        sessionCompletedAt = null
+        updateRunningState(false)
+    }
+
     private fun updateRunningState(running: Boolean, clearTestingText: Boolean = true) {
         if (!running || clearTestingText) {
+            latencyTimeoutJob?.cancel()
+            currentLatencyGuid?.let { guid ->
+                _uiState.update { it.copy(pendingLatencyGuids = it.pendingLatencyGuids - guid) }
+            }
             testRequests.invalidateCurrent()
+            currentLatencyGuid = null
             automaticLatencyId = null
         }
         _uiState.update { state ->

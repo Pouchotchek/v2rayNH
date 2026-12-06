@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
@@ -22,23 +24,28 @@ class RoutingSettingsViewModel(application: Application) : BaseViewModel(applica
     private val _rulesetsFlow = MutableStateFlow<List<RulesetItem>>(emptyList())
     val rulesetsFlow: StateFlow<List<RulesetItem>> = _rulesetsFlow.asStateFlow()
 
+    private val profileRoutingMutex = Mutex()
     private val _useProfileRouting = MutableStateFlow(false)
     val useProfileRouting = _useProfileRouting.asStateFlow()
 
     init {
         viewModelScope.launch {
-            _useProfileRouting.value = withContext(Dispatchers.IO) {
-                MmkvManager.decodeSettingsBool(AppConfig.PREF_USE_CUSTOM_PROFILE_ROUTING, false)
+            profileRoutingMutex.withLock {
+                _useProfileRouting.value = withContext(Dispatchers.IO) {
+                    MmkvManager.decodeSettingsBool(AppConfig.PREF_USE_CUSTOM_PROFILE_ROUTING, false)
+                }
             }
         }
     }
 
     fun setUseProfileRouting(enabled: Boolean) {
         viewModelScope.launch {
-            val saved = withContext(Dispatchers.IO) {
-                MmkvManager.encodeSettings(AppConfig.PREF_USE_CUSTOM_PROFILE_ROUTING, enabled)
+            profileRoutingMutex.withLock {
+                val saved = withContext(Dispatchers.IO) {
+                    MmkvManager.encodeSettings(AppConfig.PREF_USE_CUSTOM_PROFILE_ROUTING, enabled)
+                }
+                if (saved) _useProfileRouting.value = enabled
             }
-            if (saved) _useProfileRouting.value = enabled
         }
     }
 

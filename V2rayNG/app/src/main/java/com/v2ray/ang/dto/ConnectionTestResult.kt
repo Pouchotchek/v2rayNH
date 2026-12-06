@@ -9,4 +9,5 @@ data class ConnectionTestResult(
     val country: String? = null,
     val ipAddress: String? = null,
     val profileGuid: String? = null,
+    val sessionId: String? = null,
 ) : Serializable

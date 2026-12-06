@@ -34,6 +34,8 @@ import java.io.FileOutputStream
 import java.net.URI
 
 object AngConfigManager {
+    private val subscriptionCommitMode = ThreadLocal<Boolean>()
+
 
     private data class ParsedProfile(
         val profile: ProfileItem,
@@ -303,6 +305,16 @@ object AngConfigManager {
         subid: String,
         append: Boolean,
     ) {
+        subscriptionCommitMode.get()?.let { automatic ->
+            val context = AngApplication.application
+            val running = com.v2ray.ang.core.LauncherManager.awaitServiceCommand(context, AppConfig.MSG_REGISTER_CLIENT)
+                ?: throw ProfileStorageException("Unable to confirm VPN state before subscription replacement")
+            if (running) {
+                if (automatic) throw ProfileStorageException("Subscription replacement deferred while VPN is active")
+                val stopped = com.v2ray.ang.core.LauncherManager.awaitServiceCommand(context, AppConfig.MSG_STATE_STOP)
+                if (stopped != true) throw ProfileStorageException("Unable to stop VPN before subscription replacement")
+            }
+        }
         val keyToProfile = linkedMapOf<String, ProfileItem>()
         val rawConfigs = mutableMapOf<String, String>()
 
@@ -481,7 +493,15 @@ object AngConfigManager {
                     if (onlyIfDue && !SubscriptionUpdater.isDue(current, System.currentTimeMillis())) {
                         return SubscriptionUpdateResult(skipCount = 1)
                     }
-                    fetchSubscription(SubscriptionCache(it.guid, current), resetSchedule)
+                    if (onlyIfDue && com.v2ray.ang.core.LauncherManager.awaitServiceCommand(
+                            AngApplication.application, AppConfig.MSG_REGISTER_CLIENT
+                        ) != false) return SubscriptionUpdateResult(skipCount = 1)
+                    subscriptionCommitMode.set(onlyIfDue)
+                    try {
+                        fetchSubscription(SubscriptionCache(it.guid, current), resetSchedule)
+                    } finally {
+                        subscriptionCommitMode.remove()
+                    }
                 }
             }
         } catch (error: Exception) {

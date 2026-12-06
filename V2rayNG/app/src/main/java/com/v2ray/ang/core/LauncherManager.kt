@@ -20,6 +20,18 @@ import com.v2ray.ang.util.LogUtil
 import com.v2ray.ang.util.Utils
 
 object LauncherManager {
+    /** Called only by subscription I/O workers. Null means the daemon did not answer in time. */
+    internal fun awaitServiceCommand(context: Context, command: Int): Boolean? {
+        check(android.os.Looper.myLooper() != android.os.Looper.getMainLooper())
+        val done = java.util.concurrent.CountDownLatch(1)
+        var handled = false
+        MessageHelper.sendMsg2ServiceForResult(context, command, "") {
+            handled = it
+            done.countDown()
+        }
+        return if (done.await(5, java.util.concurrent.TimeUnit.SECONDS)) handled else null
+    }
+
 
     fun startServiceFromToggle(context: Context): Boolean {
         if (MmkvManager.getSelectServer().isNullOrEmpty()) {

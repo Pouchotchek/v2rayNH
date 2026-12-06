@@ -182,7 +182,7 @@ class PerAppProxyViewModel(application: Application) : BaseViewModel(application
         val applicationContext = context.applicationContext
         launchLoading {
             val success = applyProxyAppList(
-                content = "",
+                content = content,
                 context = applicationContext,
                 forceGoogleApps = false
             )
